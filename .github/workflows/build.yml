@@ -1,0 +1,95 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate app icon
+        run: |
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
+          {
+            "images": [
+              { "filename": "icon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024" }
+            ],
+            "info": { "author": "xcode", "version": 1 }
+          }
+          JSON
+          cat > Assets.xcassets/Contents.json <<'JSON'
+          { "info": { "author": "xcode", "version": 1 } }
+          JSON
+          cat > /tmp/makeicon.swift <<'SWIFT'
+          import AppKit
+          let size = 1024
+          let image = NSImage(size: NSSize(width: size, height: size))
+          image.lockFocus()
+          let gradient = NSGradient(colors: [
+              NSColor(calibratedRed: 0.04, green: 0.45, blue: 1.0, alpha: 1),
+              NSColor(calibratedRed: 0.38, green: 0.22, blue: 0.95, alpha: 1)
+          ])!
+          gradient.draw(in: NSRect(x: 0, y: 0, width: size, height: size), angle: -45)
+          let note = "♪" as NSString
+          let attrs: [NSAttributedString.Key: Any] = [
+              .font: NSFont.systemFont(ofSize: 620, weight: .bold),
+              .foregroundColor: NSColor.white
+          ]
+          let bounds = note.size(withAttributes: attrs)
+          note.draw(at: NSPoint(x: (CGFloat(size) - bounds.width) / 2,
+                                y: (CGFloat(size) - bounds.height) / 2 + 40),
+                    withAttributes: attrs)
+          image.unlockFocus()
+          let tiff = image.tiffRepresentation!
+          let rep = NSBitmapImageRep(data: tiff)!
+          let png = rep.representation(using: .png, properties: [:])!
+          try! png.write(to: URL(fileURLWithPath: "Assets.xcassets/AppIcon.appiconset/icon-1024.png"))
+          SWIFT
+          swift /tmp/makeicon.swift
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project LianSheng.xcodeproj \
+            -scheme LianSheng \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/LianSheng.app Payload/
+          zip -r LianSheng.ipa Payload
+          ls -lh LianSheng.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LianSheng-ipa
+          path: LianSheng.ipa
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${{ github.run_number }}-${{ github.run_attempt }}" \
+            LianSheng.ipa \
+            --title "练声助手 v1.0.${{ github.run_number }}" \
+            --notes "未签名 IPA，用 AltStore Classic / SideStore 自签安装。"
